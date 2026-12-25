@@ -266,7 +266,9 @@ static void on_wifi_event(WiFiEvent_t ev, WiFiEventInfo_t info)
 }
 
 // Known networks (secrets.h): WIFI_SSID is the preferred one, WIFI_SSID2 an alternative on the same
-// LAN (same broker). The one with the strongest node wins at join time and when roaming.
+// LAN (same broker). WIFI_SSID wins whenever one of its nodes is visible (2026-12-24: display 1
+// took a house-WLAN node with 90 % packet loss instead of the access point next to it); the
+// alternative is used only while the preferred network is not seen, and left again once it is.
 struct KnownNet { const char *ssid; const char *pass; };
 static const KnownNet KNOWN[] = {
     { WIFI_SSID, WIFI_PASSWORD },
@@ -299,7 +301,10 @@ static void wifi_start()
     const int16_t n = WiFi.scanNetworks(false, false, false, 120);
     for (int i = 0; i < n; i++) {
         const KnownNet *k = known(WiFi.SSID(i));
-        if (k && WiFi.RSSI(i) > best_rssi) { pick = k; best_rssi = WiFi.RSSI(i); best_i = i; }
+        if (!k) continue;
+        const bool pref = k == &KNOWN[0], have_pref = pick == &KNOWN[0];
+        if (have_pref && !pref) continue;                       // never trade the preferred network for another
+        if ((pref && !have_pref) || WiFi.RSSI(i) > best_rssi) { pick = k; best_rssi = WiFi.RSSI(i); best_i = i; }
     }
     if (pick) {
         uint8_t bssid[6]; memcpy(bssid, WiFi.BSSID(best_i), 6);
@@ -338,15 +343,21 @@ static void roam_check(uint32_t now)
         s_scan_running = false;
         if (n > 0) {
             int best = -1, best_rssi = -127;
+            const bool on_pref = WiFi.SSID() == KNOWN[0].ssid;
+            bool best_pref = false;
             for (int i = 0; i < n; i++) {
-                if (known(WiFi.SSID(i)) && WiFi.RSSI(i) > best_rssi) { best = i; best_rssi = WiFi.RSSI(i); }
+                const KnownNet *k = known(WiFi.SSID(i));
+                if (!k) continue;
+                const bool pref = k == &KNOWN[0];
+                if (!pref && (on_pref || best_pref)) continue;  // stay on / return to the preferred network
+                if ((pref && !best_pref) || WiFi.RSSI(i) > best_rssi) { best = i; best_rssi = WiFi.RSSI(i); best_pref = pref; }
             }
             if (best >= 0) {
                 const int cur_rssi = WiFi.RSSI();
                 const bool other = memcmp(WiFi.BSSID(best), WiFi.BSSID(), 6) != 0;
                 Serial.printf("wifi: scan: %d APs, best %s ch %d %d dBm, current %d dBm\n",
                               n, WiFi.BSSIDstr(best).c_str(), WiFi.channel(best), best_rssi, cur_rssi);
-                if (other && best_rssi >= cur_rssi + ROAM_MIN_GAIN) {
+                if (other && (best_rssi >= cur_rssi + ROAM_MIN_GAIN || (best_pref && !on_pref))) {
                     uint8_t bssid[6];
                     memcpy(bssid, WiFi.BSSID(best), 6);
                     const int ch = WiFi.channel(best);
@@ -369,7 +380,7 @@ static void roam_check(uint32_t now)
     }
     if (now < s_roam_next) return;
     s_roam_next = now + ROAM_CHECK_MS;
-    if (WiFi.RSSI() > ROAM_RSSI_POOR) return;
+    if (WiFi.RSSI() > ROAM_RSSI_POOR && WiFi.SSID() == KNOWN[0].ssid) return;   // on the alternative: keep looking for the preferred one
     Serial.printf("wifi: rssi %d dBm, scanning for a better node\n", WiFi.RSSI());
     // async scan of all networks, 120 ms per channel: the connection survives it
     WiFi.scanNetworks(true, false, false, 120);
