@@ -23,10 +23,11 @@ hardware listed below. Read the status section before relying on it.
 
 | Component | Exact device / version |
 | --- | --- |
-| GX device | Victron Cerbo GX (original revision, SoC CAN controller `1c2bc00.can` on the VE.Can port) |
-| Venus OS | **v2.92** (`dbus-systemcalc-py` **2.103-1**, Cerbo GX) and **v3.85** (**2.257-1**, Raspberry Pi); the DVCC extension exists for exactly these two versions, one hash-pinned installer each under `src/patch/` |
+| GX device | Victron Cerbo GX (original revision, SoC CAN controller `1c2bc00.can` on the VE.Can port); since 2026-12-04 a Cerbo GX MK3 (SoC CAN controller `20701000.can`, interface `vecan0`) |
+| Venus OS | **v2.92** (`dbus-systemcalc-py` **2.103-1**, Cerbo GX) and **v3.85** (**2.257-1**, Raspberry Pi and Cerbo GX MK3); the DVCC extension exists for exactly these two versions, one hash-pinned installer each under `src/patch/` |
 | Rectifier 1 | Huawei **R4875G5**, 69 A nominal (output voltage read from register 0x85) |
 | Rectifier 2 | Huawei **R4875G1**, 75 A nominal (output voltage in 0x75, on-line limit echoed in 0x76) |
+| Rectifier 3 | Huawei **DMA-48-75**, 75 A nominal (current scale `ratio1024`, confirmed at 20 A and 50 A on the battery, 2026-12-24) |
 | Battery | Pylontech lithium bank with its CAN BMS on the Cerbo's BMS-Can port (DVCC on, BMS charge limits in force) |
 | Inverter/charger | Victron Quattro in an ESS; the rectifiers' DC output goes straight to the battery bus |
 | AC source for the rectifiers | Hyundai HY8500LEK petrol generator, 8 kW, through a 16 A RCBO (2.6 kW drawn at 50 A) |
@@ -64,6 +65,31 @@ acknowledged and a unit repeated one frame 780 times a second).
 `/data/huawei/control-enabled` exists, on either platform; without the DVCC extension of the device's systemcalc version
 the marker has no effect (no budget, driver stays inhibited).
 
+## Platform: Cerbo GX MK3 (2026-12-04)
+
+Same code as on the Pi, Venus OS v3.85 and DVCC extension `src/patch/2.257-1/`. The rectifiers are on the built-in
+VE.Can port, which this device names `vecan0` (SoC controller `20701000.can`); the Pylontech BMS is on the BMS-Can
+port (`vecan1`) and is never touched. `driver.json` has `"interface": "vecan0"`, the service script is
+`src/deploy/service/run-mk3` (installed as `/data/huawei/service/run`); it passes `--device 20701000.can`, so the
+driver refuses to start on any other controller. No USB CAN adapter and no display repeater on this device.
+
+## Status (2026-12-25)
+
+Verified on hardware since the list below was written:
+
+- Two units charging together through the driver on the Cerbo GX MK3 (R4875G1 and DMA-48-75, 2026-12-25, both on
+  one petrol generator): 30, 40 and 50 A per unit, each unit within 0.2 A of its limit, limits changed while
+  charging. At 2 x 50 A (5.3 kW AC) the generator ran at 47.7 Hz and stumbled once (44.7 Hz, 203 V for a few
+  seconds) without either unit dropping out; 2 x 40 A (4.2 kW) ran steadily at 48.8 Hz and 228 V.
+- With the generator badly set up (choke not fully open) the AC input swung between 115 and 229 V; both units
+  dropped to 0 A and ramped up again by themselves many times, no fault, no driver restart.
+- The DMA-48-75 delivers 50 A (2.6 kW AC). It was capped at about 8 A before, because its fan ran at low
+  speed and the module limits itself to the power it has cooling for. With the fan at full speed the cap was
+  gone. The same was seen on the R4875G1 on 2026-11-03, where the power-available ratio in 0x77 rose from
+  0.10 to 0.86. A unit that stays far below its limit without a fault: read 0x77 and check the fan.
+- AC presence from the AC input voltage register 0x78 is built (driver 0.9.2); it is covered by the test suite
+  and has not been checked separately on hardware.
+
 ## Status (2026-11-05)
 
 Verified on hardware:
@@ -77,15 +103,15 @@ Verified on hardware:
   about 75 s (measured) instead of charging on with a stale limit.
 - Operator switch (`/Mode`), per-unit limit, DVCC heartbeat loss, charger AC off and on while the
   driver runs, driver restart, Cerbo reboot in telemetry mode.
-- 125 driver tests on a simulated bus and 33 DVCC-extension tests in Victron's own test harness.
+- 125 driver tests on a simulated bus (153 as of 2026-12-25) and 33 DVCC-extension tests in Victron's own test harness.
 
 Not yet verified on hardware:
 
 - A unit that loses its AC while its DC side stays on the bank keeps its CAN alive and is still
   reported as available to the DVCC. Harmless with one unit, with two it would hold half the budget.
-  The fix (AC presence from the AC input voltage register 0x78) is designed, not built.
-- Two units charging together, a cold start of a unit while the driver runs, a Cerbo reboot in
-  control mode, the fallback test under load.
+  The fix (AC presence from the AC input voltage register 0x78) was built later, see the status above.
+- A cold start of a unit while the driver runs, a Cerbo reboot in control mode, the fallback test under
+  load. (Two units charging together: verified 2026-12-25, see above.)
 
 ## How it works
 
@@ -134,7 +160,7 @@ The design and the measured facts it rests on are written up in the documents li
 | Path | Content |
 | --- | --- |
 | `src/driver/huawei/` | The driver package (`canbus`, `protocol`, `modules`, `control`, `engine`, `dbus_services`, `main`; `display` is the optional repeater) |
-| `src/driver/tests/` | 125 tests with a synchronous PSU simulator and a control-board simulator on an in-process bus |
+| `src/driver/tests/` | 153 tests with a synchronous PSU simulator and a control-board simulator on an in-process bus |
 | `src/driver/README.md` | Dated engineering notes: what each unit taught the driver, every build since 0.7 |
 | `src/deploy/` | What goes to `/data/huawei` on the Cerbo: service scripts, `boot.sh`, `driver.example.json`, the operator tools; plus the test installation's `run` and `huawei-usbcan.conf` (with the optional boards); the installation's own `driver.json` files are git-ignored |
 | `src/patch/` | DVCC extension, one folder per `dbus-systemcalc-py` version (`2.103-1/` for Venus v2.92, `2.257-1/` for v3.85): `managedcharger.py`, `patched-dvcc.py`, the unified diff, `apply_hunks.py` (source of the hunks), `install.sh`, the pristine upstream tree with its tests (MIT); shared tests in `tests/` (`src/patch/README.md`) |
@@ -143,6 +169,25 @@ The design and the measured facts it rests on are written up in the documents li
 
 The dated evidence files, bench logs, CAN captures and project notes behind the status section are
 kept outside the repository.
+
+## Modifications to the rectifier
+
+What had to be done to the modules themselves on the test installation, in the order it matters. Details and
+pin numbers are in "Before you start" below.
+
+| # | Modification | Why | Without it |
+| --- | --- | --- | --- |
+| 1 | Tie both slot-detect pins to OUTPUT- | A bare module keeps its output stage off outside a Huawei shelf | 0 A, every CAN command acknowledged, status bit 9 (standby) |
+| 2 | R4875G1 only: bridge pins 9 and 10 | Lifts the module's own limit to the full 75 A | Module reports a 52 A rating and stops at 53 A |
+| 3 | CAN-H, CAN-L and GND from the edge connector to the GX device, 120 Ω terminator at the rectifier | The only control path | No communication. A cable left plugged into the GX device with no unit and no terminator at its end stopped the whole bus |
+| 4 | Thick DC output cables soldered to the output plate, with a battery connector (QS8 here) | 50 to 75 A continuous | A solder joint of one output cable was open on one unit: it reported its set voltage and delivered 0 A, with no fault. Check continuity from the connector pin to both sides of each joint |
+| 5 | Fan at full speed: disconnect the fan's PWM wire (yellow on the fitted 4-wire fan), keep the tacho wire (blue) | Outside a shelf the fan stayed at low speed and the module limits itself to the power it has cooling for | About 8 A instead of 50 A, no fault; 0x77 reads about 0.10. Without the tacho signal the module derates as well |
+| 6 | Optional: retrofitted heatsinks inside the module | Lower internal temperature | At 40 A the unit with heatsinks ran at 46 °C, the one without at 57 °C (both fans at full speed) |
+| 7 | AC inlet and cord sized for 16 A continuous | A unit draws 2.6 kW at 50 A, 12 to 14 A depending on the supply voltage | A C13 cord burned through near its wall plug after 10 minutes at 13.9 A. The unit's own AC voltage reading showed it beforehand: 9 V below the supply |
+| 8 | Optional: a status display per unit. Hardware: Waveshare ESP32-S3-Touch-AMOLED-1.64. Firmware: `charger-display/` in this repository | Shows the unit's current, voltage, power and state at the charger and has a pause button for that unit. It reads the driver's values from the GX device over Wi-Fi (MQTT), so it needs no connection to the module other than power | Nothing is lost for charging: the driver and the Device List / VRM work without it |
+
+Not hardware, but needed once per module before it charges: a stored default of 0 A (register 0x04) and a stored AC
+input limit that matches the supply (register 0x09), see step 5.
 
 ## Installation (core: driver and DVCC extension)
 
@@ -395,7 +440,7 @@ production dashboard has no box for AC chargers of any make.
 ## Development and tests
 
 ```sh
-cd src/driver && python -m pytest tests -q        # 125 tests, simulated units and boards, no CAN hardware
+cd src/driver && python -m pytest tests -q        # 153 tests, simulated units and boards, no CAN hardware
 python src/patch/tests/run_tests.py               # 33 tests inside Victron's dbus-systemcalc-py harness
 ```
 

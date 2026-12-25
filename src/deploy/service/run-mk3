@@ -1,0 +1,33 @@
+#!/bin/sh
+# daemontools run script for the Huawei charger driver on a Cerbo GX MK3 (am62xx) with Venus OS v3.85.
+# Install as /data/huawei/service/run (the Pi version is kept as run-pi next to it).
+#
+# Wiring on this device (2026-12-04): rectifiers on the built-in VE.Can port = vecan0 (SoC controller
+# 20701000.can, m_can). Pylontech BMS on the BMS-Can port = vecan1 (mcp251xfd), Venus profile
+# "CAN-bus BMS LV 500 kbit/s" - never touched by this driver.
+# Venus must have /Settings/Canbus/vecan0/Profile = 0 (Disabled); the driver refuses to start otherwise
+# and brings vecan0 up at 125 kbit/s itself. --device makes it refuse any other controller.
+# No USB CAN adapter is needed here, so no gs_usb handling.
+#
+# Control (writing on-line setpoints) is requested only while /data/huawei/control-enabled exists.
+# Control additionally needs the DVCC extension for systemcalc 2.257-1 (/data/huawei/patch, guarded by boot.sh).
+CONTROL=""
+if [ -e /data/huawei/control-enabled ]; then
+	CONTROL="--control"
+	echo "*** starting huawei-charger (driver, CONTROL: /data/huawei/control-enabled present) ***"
+else
+	echo "*** starting huawei-charger (driver, telemetry-only: /data/huawei/control-enabled absent) ***"
+fi
+exec 2>&1
+
+IFACE=vecan0
+DEV=20701000.can
+n=0
+while [ "$(basename "$(readlink /sys/class/net/$IFACE/device 2>/dev/null)" 2>/dev/null)" != "$DEV" ]; do
+	n=$((n + 1))
+	[ "$n" -ge 120 ] && { echo "$IFACE ($DEV) not present after ${n} s, retry in 30 s"; sleep 30; exit 1; }
+	sleep 1
+done
+
+cd /data/huawei/src/driver || exit 1
+exec softlimit -d 150000000 -s 1000000 -a 150000000 python3 -u -m huawei.main --interface $IFACE --device $DEV --expected 2 --dcsource --config /data/huawei/driver.json --log-level INFO $CONTROL
